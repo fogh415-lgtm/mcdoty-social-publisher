@@ -74,8 +74,21 @@ jobs:
           GENERATE_REPORT_IMAGE: "true"
           DUPLICATE_PROTECTION: "true"
 
+      - name: Check generated report outputs
+        id: check_outputs
+        if: success()
+        run: |
+          if [ -f output/report.json ] && [ -f output/posts.json ] && [ -f output/summary.md ]; then
+            echo "has_report=true" >> "$GITHUB_OUTPUT"
+            echo "✅ Report artifacts generated in output/:"
+            ls -lh output/
+          else
+            echo "has_report=false" >> "$GITHUB_OUTPUT"
+            echo "ℹ️ No report artifacts generated (no verified changes for today)."
+          fi
+
       - name: Upload generated report drafts & image
-        if: always()
+        if: success() && steps.check_outputs.outputs.has_report == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: mcdoty-daily-report-${{ github.run_id }}
@@ -85,7 +98,12 @@ jobs:
             output/summary.md
             output/daily_report.png
           retention-days: 14
-          if-no-files-found: ignore
+          if-no-files-found: error
+
+      - name: Note skipped artifact upload
+        if: success() && steps.check_outputs.outputs.has_report != 'true'
+        run: |
+          echo "Skipped artifact upload because no report was generated for today."
 
       - name: Write execution summary
         if: always()
@@ -94,5 +112,5 @@ jobs:
           if [ -f output/summary.md ]; then
             cat output/summary.md >> $GITHUB_STEP_SUMMARY
           else
-            echo "No draft summary generated (empty report or early exit)." >> $GITHUB_STEP_SUMMARY
+            echo "No draft summary generated (no changes detected or earlier step failed)." >> $GITHUB_STEP_SUMMARY
           fi
