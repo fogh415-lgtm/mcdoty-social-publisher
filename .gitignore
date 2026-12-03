@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Environment & secrets (NEVER commit real tokens)
+.env
+*.env
+!.env.example
+
+# Generated outputs (keep directory, ignore generated files)
+output/*
+!output/.gitkeep
+
+# Local state
+.state/
+state.json
