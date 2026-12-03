@@ -92,6 +92,34 @@ def save_draft_artifacts(
     }
 
 
+def record_no_changes(
+    report: DailyReport,
+    state_backend: StateBackend,
+) -> PublicationRecord:
+    """Record a validated empty scan as `no_changes` without generating or posting a thread."""
+    store = state_backend.load()
+    existing = store.find_existing(
+        report_hash=report.report_hash,
+        source_run_id=report.source_metadata.run_id,
+        report_date=report.report_date_iso,
+    )
+    if existing is not None:
+        return existing
+
+    record = PublicationRecord(
+        report_date=report.report_date_iso,
+        source_run_id=report.source_metadata.run_id,
+        source_commit_sha=report.source_metadata.commit_sha,
+        report_hash=report.report_hash,
+        status="no_changes",
+        published_at=datetime.now(timezone.utc).isoformat(),
+    )
+    store.upsert(record)
+    state_backend.save(store)
+    logger.info("Recorded no_changes state for %s (run_id=%s).", report.report_date_iso, report.source_metadata.run_id)
+    return record
+
+
 def publish_report(
     config: PublisherConfig,
     report: DailyReport,

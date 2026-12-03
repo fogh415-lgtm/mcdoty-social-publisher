@@ -23,7 +23,7 @@ class PublicationRecord:
     source_run_id: int
     source_commit_sha: str
     report_hash: str
-    status: str  # "published" | "partial" | "failed"
+    status: str  # "published" | "partial" | "no_changes" | "failed"
     main_post_id: str = ""
     reply_post_ids: list[str] = field(default_factory=list)
     published_at: str = ""
@@ -41,10 +41,10 @@ class PublicationStateStore:
     ) -> PublicationRecord | None:
         """Return matching published or partial record to prevent duplicate posts."""
         for rec in self.records:
-            if rec.status in {"published", "partial"} and (
-                rec.report_hash == report_hash
+            if rec.status in {"published", "partial", "no_changes"} and (
+                rec.report_date == report_date
+                or rec.report_hash == report_hash
                 or rec.source_run_id == source_run_id
-                or rec.report_date == report_date
             ):
                 return rec
         return None

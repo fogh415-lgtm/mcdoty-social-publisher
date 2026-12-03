@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 from .change_analyzer import AnalyzedChanges
@@ -64,12 +65,28 @@ def build_daily_report(
     source_metadata: SourceRunMetadata,
     parsed_run: ParsedScanRun,
     analyzed: AnalyzedChanges,
+    expected_date: date | None = None,
 ) -> DailyReport:
     """Assemble and validate a DailyReport using the configured reporting timezone."""
     tz = ZoneInfo(report_timezone)
     local_dt = parsed_run.run_timestamp_utc.astimezone(tz)
     report_date_iso = local_dt.strftime("%Y-%m-%d")
     report_date_display = f"{local_dt.strftime('%B')} {local_dt.day}, {local_dt.year}"
+
+    if expected_date is not None and local_dt.date() != expected_date:
+        raise ValueError(
+            f"Scan date {report_date_iso} does not match expected date {expected_date.isoformat()}."
+        )
+
+    if source_metadata.run_updated_at:
+        run_dt_str = source_metadata.run_updated_at.strip()
+        if run_dt_str.endswith("Z"):
+            run_dt_str = run_dt_str[:-1] + "+00:00"
+        run_local_date = datetime.fromisoformat(run_dt_str).astimezone(tz).date()
+        if run_local_date != local_dt.date():
+            raise ValueError(
+                f"Source run date {run_local_date.isoformat()} does not match scan block date {report_date_iso}."
+            )
 
     if analyzed.unique_companies_count != len(analyzed.companies):
         raise ValueError("Inconsistent report statistics: unique_companies_count mismatch.")

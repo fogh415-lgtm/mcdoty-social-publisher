@@ -1,4 +1,4 @@
-"""X post content generator with X-compliant character counting and thread splitting."""
+"""X post content generator: exactly one concise connected thread per day."""
 
 from __future__ import annotations
 
@@ -6,10 +6,9 @@ import re
 from dataclasses import dataclass
 
 from templates.report_template import (
-    DISCLAIMER_LINE,
-    HASHTAGS,
     format_company_line,
-    format_summary_post,
+    format_conclusion_post,
+    format_opening_post,
 )
 from .report_builder import DailyReport
 
@@ -23,7 +22,7 @@ def calculate_x_weighted_length(text: str) -> int:
     """Calculate weighted post length per X's character-counting rules.
 
     - Every http/https URL counts as 23 characters (t.co wrapping).
-    - Non-BMP / wide Unicode characters (ord > 0xFFFF or CJK/emoji ranges) count as 2.
+    - Non-BMP / wide Unicode characters count as 2.
     - Standard BMP characters count as 1.
     """
     if not text:
@@ -44,7 +43,12 @@ def _weighted_char_sum(segment: str) -> int:
     weight = 0
     for ch in segment:
         cp = ord(ch)
-        if cp > 0xFFFF or (0x1100 <= cp <= 0x11FF) or (0x2E80 <= cp <= 0x9FFF) or (0x2600 <= cp <= 0x27BF):
+        if (
+            cp > 0xFFFF
+            or (0x1100 <= cp <= 0x11FF)
+            or (0x2E80 <= cp <= 0x9FFF)
+            or (0x2600 <= cp <= 0x27BF)
+        ):
             weight += 2
         else:
             weight += 1
@@ -53,7 +57,7 @@ def _weighted_char_sum(segment: str) -> int:
 
 @dataclass(frozen=True)
 class GeneratedThread:
-    """Complete single-post or multi-post thread ready for validation/publishing."""
+    """Single daily X thread (opening summary -> detail posts -> conclusion)."""
 
     posts: tuple[str, ...]
     weighted_lengths: tuple[int, ...]
@@ -66,109 +70,81 @@ class GeneratedThread:
 def generate_x_posts(
     report: DailyReport, max_chars: int = X_MAX_WEIGHTED_CHARS
 ) -> GeneratedThread:
-    """Generate a single X post or a valid multi-post thread preserving all companies."""
+    """Generate exactly ONE concise X thread for today's validated report.
+
+    Structure:
+      1. Opening post: date, daily summary, total affected companies & changes.
+      2..N-1. Grouped detail posts: today's affected companies & changed categories.
+      N. Conclusion post: neutral public-record note, website, and hashtags.
+    """
     if report.is_empty:
-        raise ValueError("Cannot generate X posts for an empty report.")
+        raise ValueError("Cannot generate an X thread for an empty (no_changes) report.")
 
-    company_lines = [
-        format_company_line(idx, comp)
-        for idx, comp in enumerate(report.analyzed.companies, start=1)
+    company_lines = [format_company_line(comp) for comp in report.analyzed.companies]
+    detail_chunks = _pack_detail_chunks(company_lines, max_chars=max_chars)
+
+    total_posts = 1 + len(detail_chunks) + 1  # opening + details + conclusion
+    opening = _build_fit_opening_post(report, total_posts=total_posts, max_chars=max_chars)
+    detail_posts = [
+        f"{idx}/{total_posts}\n" + "\n".join(chunk)
+        for idx, chunk in enumerate(detail_chunks, start=2)
     ]
+    conclusion = format_conclusion_post(report, post_num=total_posts, total_posts=total_posts)
 
-    # Try single-post format first
-    single_candidate = _build_single_post_candidate(report, company_lines)
-    if calculate_x_weighted_length(single_candidate) <= max_chars:
-        return GeneratedThread(
-            posts=(single_candidate,),
-            weighted_lengths=(calculate_x_weighted_length(single_candidate),),
-        )
-
-    # Otherwise, build a concise main post + reply thread chunks
-    main_post = _build_fit_main_post(report, max_chars=max_chars)
-    reply_chunks = _split_company_lines_into_replies(company_lines, max_chars=max_chars)
-
-    all_posts = [main_post, *reply_chunks]
+    all_posts = [opening, *detail_posts, conclusion]
     lengths = tuple(calculate_x_weighted_length(p) for p in all_posts)
-    for idx, length in enumerate(lengths):
+    for idx, length in enumerate(lengths, start=1):
         if length > max_chars:
             raise ValueError(
-                f"Generated post #{idx + 1} exceeds X limit ({length} > {max_chars})."
+                f"Generated thread post {idx}/{total_posts} exceeds X limit ({length} > {max_chars})."
             )
 
     return GeneratedThread(posts=tuple(all_posts), weighted_lengths=lengths)
 
 
-def _build_single_post_candidate(report: DailyReport, company_lines: list[str]) -> str:
-    summary = format_summary_post(report, has_thread=False)
-    return f"{summary}\n\nCompanies:\n" + "\n".join(company_lines)
+def _build_fit_opening_post(
+    report: DailyReport, total_posts: int, max_chars: int
+) -> str:
+    base = format_opening_post(report)
+    candidate = f"1/{total_posts} {base}"
+    if calculate_x_weighted_length(candidate) <= max_chars:
+        return candidate
 
-
-def _build_fit_main_post(report: DailyReport, max_chars: int) -> str:
-    """Build main post guaranteed to fit within max_chars."""
-    full_main = format_summary_post(report, has_thread=True)
-    if calculate_x_weighted_length(full_main) <= max_chars:
-        return full_main
-
-    # Compact main post while keeping date, aggregate stats, neutral note, and URL
     a = report.analyzed
-    compact_lines = [
-        f"Daily Carrier Data Changes — {report.brand_name} ({report.report_date_display})",
-        f"{a.unique_companies_count} companies | {a.total_field_changes} field changes",
-        "",
-        "Public carrier record updates only; not an assessment of misconduct.",
-        report.brand_website,
-        HASHTAGS,
-        "1/ Companies below:",
-    ]
-    compact = "\n".join(compact_lines)
-    if calculate_x_weighted_length(compact) <= max_chars:
-        return compact
-
-    # Ultra-compact fallback if brand/date is unusually long
-    minimal = (
-        f"{report.brand_name} Carrier Updates ({report.report_date_display}): "
-        f"{a.unique_companies_count} companies, {a.total_field_changes} changes.\n"
-        f"{report.brand_website}\n"
-        "1/ Details below:"
+    compact = (
+        f"1/{total_posts} Daily Carrier Data Changes — {report.brand_name}\n"
+        f"Date: {report.report_date_display}\n"
+        f"• {a.unique_companies_count} affected companies\n"
+        f"• {a.total_field_changes} verified field changes"
     )
-    return minimal
+    return compact
 
 
-def _split_company_lines_into_replies(
+def _pack_detail_chunks(
     company_lines: list[str], max_chars: int
-) -> list[str]:
-    """Group ordered company lines into reply posts, each <= max_chars."""
+) -> list[list[str]]:
+    """Pack company detail lines into concise chunks within max_chars."""
     chunks: list[list[str]] = []
     current_chunk: list[str] = []
-
-    # Reserve space for "2/12\n" header prefix
-    header_reserve = 10
+    header_reserve = 10  # room for "12/25\n"
 
     for line in company_lines:
-        # Truncate an extraordinarily long single company name only if a single line
-        # alone exceeds max_chars - header_reserve (never dropping the company).
         if calculate_x_weighted_length(line) > (max_chars - header_reserve):
             line = _fit_single_company_line(line, max_chars - header_reserve)
 
-        candidate_lines = [*current_chunk, line]
-        candidate_text = "\n".join(candidate_lines)
-        if current_chunk and calculate_x_weighted_length(candidate_text) > (
+        candidate = [*current_chunk, line]
+        if current_chunk and calculate_x_weighted_length("\n".join(candidate)) > (
             max_chars - header_reserve
         ):
             chunks.append(current_chunk)
             current_chunk = [line]
         else:
-            current_chunk = candidate_lines
+            current_chunk = candidate
 
     if current_chunk:
         chunks.append(current_chunk)
 
-    total_posts = len(chunks) + 1
-    replies: list[str] = []
-    for idx, chunk in enumerate(chunks, start=2):
-        header = f"{idx}/{total_posts}"
-        replies.append(f"{header}\n" + "\n".join(chunk))
-    return replies
+    return chunks
 
 
 def _fit_single_company_line(line: str, limit: int) -> str:

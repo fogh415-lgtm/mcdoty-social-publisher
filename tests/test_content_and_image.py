@@ -63,20 +63,30 @@ class TestContentAndImage(unittest.TestCase):
         self.assertEqual(calculate_x_weighted_length("https://mcdoty.com"), 23)
         self.assertEqual(calculate_x_weighted_length("Visit https://mcdoty.com"), 6 + 23)
 
-    def test_thread_splitting_preserves_all_companies(self):
+    def test_single_thread_combines_multiple_companies_with_opening_and_conclusion(self):
         report = self._build_report(12)
         thread = generate_x_posts(report)
         self.assertTrue(thread.is_thread)
+        self.assertGreaterEqual(len(thread.posts), 3)
+        self.assertTrue(thread.posts[0].startswith("1/"))
+        self.assertIn("12 affected companies", thread.posts[0])
+        self.assertIn("https://mcdoty.com", thread.posts[-1])
+        self.assertIn("#MCdoty", thread.posts[-1])
         for length in thread.weighted_lengths:
             self.assertLessEqual(length, 280)
 
-        joined_replies = "\n".join(thread.posts[1:])
+        joined_details = "\n".join(thread.posts[1:-1])
         for i in range(1, 13):
-            self.assertIn(f"DOT {300000 + i}", joined_replies)
+            self.assertIn(f"DOT {300000 + i}", joined_details)
 
         joined_all = "\n".join(thread.posts)
         self.assertNotIn("fraud", joined_all.lower())
         self.assertNotIn("scam", joined_all.lower())
+
+    def test_empty_daily_data_produces_no_thread(self):
+        report = self._build_report(0)
+        with self.assertRaises(ValueError):
+            generate_x_posts(report)
 
     def test_generate_report_image_dimensions(self):
         report = self._build_report(8)

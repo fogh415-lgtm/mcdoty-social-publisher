@@ -2,13 +2,16 @@
 
 import json
 import unittest
+from datetime import date
 from unittest.mock import MagicMock
 
 from src.data_validator import DataValidationError, parse_and_validate_scan_block
 from src.source_reader import (
     GitHubSourceReader,
+    SourceOutputUnavailableError,
     SourceRunFailedError,
     extract_latest_scan_block,
+    extract_scan_block_for_date,
 )
 
 # Synthetic fixture modeled after app-scraper logs/scan_history.md
@@ -107,6 +110,62 @@ class TestSourceAndParser(unittest.TestCase):
         reader = GitHubSourceReader("fogh415-lgtm/app-scraper", session=session)
         with self.assertRaises(SourceRunFailedError):
             reader.get_latest_successful_scheduled_run()
+
+    def test_only_todays_changes_included_and_yesterday_excluded(self):
+        # 2026-12-03 05:00 UTC = 2026-12-03 00:00 EST (today)
+        # 2026-12-02 05:00 UTC = 2026-12-02 00:00 EST (yesterday)
+        history = """## Scan Run: 2026-12-03 05:00 UTC
+- **Scan Date:** `2026-12-02 to 2026-12-03`
+- **Identity Changes Detected:** 1
+
+  - **DOT:** `111111` | **Name:** TODAY CARRIER LLC | **State:** NY
+    - `PHONE`: `111` -> `222`
+
+---
+
+## Scan Run: 2026-12-02 05:00 UTC
+- **Scan Date:** `2026-12-01 to 2026-12-02`
+- **Identity Changes Detected:** 1
+
+  - **DOT:** `999999` | **Name:** YESTERDAY CARRIER LLC | **State:** TX
+    - `PHONE`: `333` -> `444`
+
+---
+"""
+        today_block = extract_scan_block_for_date(
+            history, target_date=date(2026, 12, 3), timezone_name="America/New_York"
+        )
+        parsed = parse_and_validate_scan_block(today_block)
+        self.assertEqual(len(parsed.companies), 1)
+        self.assertEqual(parsed.companies[0].dot_number, "111111")
+        self.assertNotIn("YESTERDAY CARRIER LLC", today_block)
+
+    def test_missing_or_ambiguous_scan_date_stops_safely(self):
+        with self.assertRaises(SourceOutputUnavailableError):
+            extract_scan_block_for_date(
+                SYNTHETIC_SCAN_HISTORY,
+                target_date=date(2026, 12, 10),
+                timezone_name="America/New_York",
+            )
+
+        ambiguous_history = """## Scan Run: 2026-12-03 06:00 UTC
+- **Scan Date:** `2026-12-03`
+- **Identity Changes Detected:** 0
+
+---
+
+## Scan Run: 2026-12-03 08:00 UTC
+- **Scan Date:** `2026-12-03`
+- **Identity Changes Detected:** 0
+
+---
+"""
+        with self.assertRaises(SourceOutputUnavailableError):
+            extract_scan_block_for_date(
+                ambiguous_history,
+                target_date=date(2026, 12, 3),
+                timezone_name="America/New_York",
+            )
 
 
 if __name__ == "__main__":

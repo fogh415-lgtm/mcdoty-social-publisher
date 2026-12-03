@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -187,15 +189,31 @@ class GitHubSourceReader:
         raw_bytes = base64.b64decode(blob["content"])
         return raw_bytes.decode("utf-8", errors="replace")
 
-    def fetch_latest_scan_output(self) -> tuple[SourceRunMetadata, str]:
-        """Verify latest successful scheduled run and return its metadata + latest scan block."""
+    def fetch_latest_scan_output(
+        self,
+        target_date: date | None = None,
+        timezone_name: str = "America/New_York",
+    ) -> tuple[SourceRunMetadata, str]:
+        """Verify latest successful scheduled run for target_date and return its scan block."""
+        tz = ZoneInfo(timezone_name)
+        expected_date = target_date or datetime.now(tz).date()
+
         run = self.get_latest_successful_scheduled_run()
+        run_updated_local = _parse_iso_dt(run["updated_at"]).astimezone(tz).date()
+        if run_updated_local != expected_date:
+            raise SourceOutputUnavailableError(
+                f"Latest successful scheduled run {run.get('id')} is from {run_updated_local.isoformat()} "
+                f"({timezone_name}), expected {expected_date.isoformat()}."
+            )
+
         commit = self.get_matching_log_commit(run)
         commit_sha = commit["sha"]
         commit_date = commit.get("commit", {}).get("committer", {}).get("date", "")
 
         full_markdown = self.fetch_log_content(commit_sha)
-        latest_block = extract_latest_scan_block(full_markdown)
+        today_block = extract_scan_block_for_date(
+            full_markdown, target_date=expected_date, timezone_name=timezone_name
+        )
 
         metadata = SourceRunMetadata(
             repository=self.repository,
@@ -209,12 +227,19 @@ class GitHubSourceReader:
             log_path=self.log_path,
         )
         logger.info(
-            "Verified source run_id=%s commit=%s updated_at=%s",
+            "Verified source run_id=%s commit=%s date=%s (%s)",
             metadata.run_id,
             metadata.commit_sha[:10],
-            metadata.run_updated_at,
+            expected_date.isoformat(),
+            timezone_name,
         )
-        return metadata, latest_block
+        return metadata, today_block
+
+
+_SCAN_HEADER_RE = re.compile(
+    r"^##\s+Scan Run:\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+UTC\s*$",
+    re.MULTILINE,
+)
 
 
 def extract_latest_scan_block(markdown_text: str) -> str:
@@ -230,6 +255,45 @@ def extract_latest_scan_block(markdown_text: str) -> str:
     if next_idx == -1:
         return markdown_text[start_idx:].strip()
     return markdown_text[start_idx:next_idx].strip()
+
+
+def extract_scan_block_for_date(
+    markdown_text: str,
+    target_date: date,
+    timezone_name: str = "America/New_York",
+) -> str:
+    """Extract ONLY the scan block matching target_date in the authoritative timezone.
+
+    Never returns blocks from previous scan dates and raises if missing or ambiguous.
+    """
+    tz = ZoneInfo(timezone_name)
+    matches = list(_SCAN_HEADER_RE.finditer(markdown_text))
+    if not matches:
+        raise SourceOutputUnavailableError(
+            "No valid '## Scan Run: YYYY-MM-DD HH:MM UTC' headers found in scan_history.md."
+        )
+
+    matching_blocks: list[str] = []
+    for idx, match in enumerate(matches):
+        start = match.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(markdown_text)
+        ts_utc = datetime.strptime(match.group(1), "%Y-%m-%d %H:%M").replace(
+            tzinfo=timezone.utc
+        )
+        local_date = ts_utc.astimezone(tz).date()
+        if local_date == target_date:
+            matching_blocks.append(markdown_text[start:end].strip())
+
+    if not matching_blocks:
+        raise SourceOutputUnavailableError(
+            f"No scan block found for {target_date.isoformat()} ({timezone_name})."
+        )
+    if len(matching_blocks) > 1:
+        raise SourceOutputUnavailableError(
+            f"Ambiguous scan history: found {len(matching_blocks)} scan blocks for "
+            f"{target_date.isoformat()} ({timezone_name})."
+        )
+    return matching_blocks[0]
 
 
 def _parse_iso_dt(value: str) -> datetime:

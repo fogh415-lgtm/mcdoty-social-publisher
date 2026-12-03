@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from datetime import date, datetime
 from pathlib import Path
 
 from .change_analyzer import analyze_scan_changes
@@ -11,7 +12,7 @@ from .config import PublisherConfig
 from .content_generator import generate_x_posts
 from .data_validator import DataValidationError, parse_and_validate_scan_block
 from .image_generator import generate_report_image
-from .publication_manager import publish_report, save_draft_artifacts
+from .publication_manager import publish_report, record_no_changes, save_draft_artifacts
 from .report_builder import build_daily_report
 from .source_reader import (
     GitHubSourceReader,
@@ -28,14 +29,16 @@ logging.basicConfig(
 logger = logging.getLogger("mcdoty.publisher")
 
 
-def run(env_file: Path | None = None) -> int:
+def run(env_file: Path | None = None, target_date: date | None = None) -> int:
     """Execute the daily MCdoty Social Publisher pipeline."""
     config = PublisherConfig.from_env(env_file=env_file)
+    expected_date = target_date or datetime.now(config.tz).date()
     logger.info(
-        "Starting MCdoty Social Publisher (mode=%s, x_enabled=%s, tz=%s)",
+        "Starting MCdoty Social Publisher (mode=%s, x_enabled=%s, tz=%s, target_date=%s)",
         config.publish_mode,
         config.x_enabled,
         config.report_timezone,
+        expected_date.isoformat(),
     )
 
     reader = GitHubSourceReader(
@@ -46,7 +49,9 @@ def run(env_file: Path | None = None) -> int:
     )
 
     try:
-        metadata, scan_block = reader.fetch_latest_scan_output()
+        metadata, scan_block = reader.fetch_latest_scan_output(
+            target_date=expected_date, timezone_name=config.report_timezone
+        )
     except SourceRunFailedError as exc:
         logger.error("Source scraper run failed: %s", exc)
         return 1
@@ -61,32 +66,19 @@ def run(env_file: Path | None = None) -> int:
         return 1
 
     analyzed = analyze_scan_changes(parsed_run)
-    report = build_daily_report(
-        brand_name=config.brand_name,
-        brand_website=config.brand_website,
-        report_timezone=config.report_timezone,
-        source_metadata=metadata,
-        parsed_run=parsed_run,
-        analyzed=analyzed,
-    )
-
-    if report.is_empty:
-        logger.info(
-            "Empty report for %s (run_id=%s): 0 verified changes detected. Nothing to publish.",
-            report.report_date_iso,
-            metadata.run_id,
+    try:
+        report = build_daily_report(
+            brand_name=config.brand_name,
+            brand_website=config.brand_website,
+            report_timezone=config.report_timezone,
+            source_metadata=metadata,
+            parsed_run=parsed_run,
+            analyzed=analyzed,
+            expected_date=expected_date,
         )
-        return 0
-
-    thread = generate_x_posts(report)
-    image_path: Path | None = None
-    if config.generate_report_image:
-        image_path = generate_report_image(
-            report, config.output_dir / "daily_report.png"
-        )
-
-    artifacts = save_draft_artifacts(config.output_dir, report, thread, image_path)
-    logger.info("Draft artifacts written: %s", artifacts)
+    except ValueError as exc:
+        logger.error("Report date/consistency validation failed: %s", exc)
+        return 1
 
     if config.publisher_github_token and config.is_live_mode:
         state_backend = GitHubBranchStateBackend(
@@ -102,6 +94,25 @@ def run(env_file: Path | None = None) -> int:
     else:
         state_backend = LocalStateBackend(config.output_dir / "publication_state.json")
         token_persistence = None
+
+    if report.is_empty:
+        logger.info(
+            "No changes detected for %s (run_id=%s). Recording no_changes and skipping thread generation.",
+            report.report_date_iso,
+            metadata.run_id,
+        )
+        record_no_changes(report, state_backend)
+        return 0
+
+    thread = generate_x_posts(report)
+    image_path: Path | None = None
+    if config.generate_report_image:
+        image_path = generate_report_image(
+            report, config.output_dir / "daily_report.png"
+        )
+
+    artifacts = save_draft_artifacts(config.output_dir, report, thread, image_path)
+    logger.info("Draft artifacts written: %s", artifacts)
 
     record = publish_report(
         config=config,

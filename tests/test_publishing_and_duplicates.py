@@ -11,7 +11,7 @@ from src.config import PublisherConfig
 from src.content_generator import generate_x_posts
 from src.data_validator import ParsedScanRun, RawCompanyChange
 from src.oauth_manager import OAuthError, OAuthTokenBundle, XOAuth2Manager
-from src.publication_manager import publish_report
+from src.publication_manager import publish_report, record_no_changes
 from src.report_builder import build_daily_report
 from src.source_reader import SourceRunMetadata
 from src.state_manager import LocalStateBackend, PublicationRecord
@@ -170,6 +170,73 @@ class TestPublishingAndDuplicates(unittest.TestCase):
             img.write_bytes(b"png")
             with self.assertRaises(XMediaUploadError):
                 client.upload_image(img)
+
+    def test_rerun_same_date_with_new_run_id_skips_duplicate_thread(self):
+        cfg = self._make_config(publish_mode="live", x_enabled=True)
+        report = self._make_report(count=3)
+        thread = generate_x_posts(report)
+        x_client = MagicMock()
+        oauth = MagicMock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            store = backend.load()
+            # Previously published on same date with a DIFFERENT run_id and hash
+            store.upsert(
+                PublicationRecord(
+                    report_date=report.report_date_iso,
+                    source_run_id=11111,
+                    source_commit_sha="other_sha",
+                    report_hash="different_hash",
+                    status="published",
+                    main_post_id="888001",
+                )
+            )
+            backend.save(store)
+
+            res = publish_report(
+                cfg, report, thread, None, backend, oauth_manager=oauth, x_client=x_client
+            )
+            self.assertEqual(res.main_post_id, "888001")
+            x_client.create_post.assert_not_called()
+
+    def test_partial_failure_prevents_second_thread_on_rerun(self):
+        cfg = self._make_config(publish_mode="live", x_enabled=True)
+        report = self._make_report(count=4)
+        thread = generate_x_posts(report)
+        x_client = MagicMock()
+        oauth = MagicMock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            store = backend.load()
+            store.upsert(
+                PublicationRecord(
+                    report_date=report.report_date_iso,
+                    source_run_id=report.source_metadata.run_id,
+                    source_commit_sha=report.source_metadata.commit_sha,
+                    report_hash=report.report_hash,
+                    status="partial",
+                    main_post_id="partial_main_1",
+                )
+            )
+            backend.save(store)
+
+            res = publish_report(
+                cfg, report, thread, None, backend, oauth_manager=oauth, x_client=x_client
+            )
+            self.assertEqual(res.status, "partial")
+            x_client.create_post.assert_not_called()
+
+    def test_record_no_changes_persists_status(self):
+        report = self._make_report(count=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            rec = record_no_changes(report, backend)
+            self.assertEqual(rec.status, "no_changes")
+            self.assertEqual(rec.main_post_id, "")
+            saved = backend.load().records[0]
+            self.assertEqual(saved.status, "no_changes")
 
 
 if __name__ == "__main__":
