@@ -1,18 +1,15 @@
-"""Tests for X post length counting, thread splitting, and Pillow image generation."""
+"""Tests for X post length counting, thread splitting, and fixed static image validation."""
 
-import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from PIL import Image
-
 from src.change_analyzer import analyze_scan_changes
 from src.content_generator import calculate_x_weighted_length, generate_x_posts
 from src.data_validator import ParsedScanRun, RawCompanyChange
-from src.image_generator import IMAGE_HEIGHT, IMAGE_WIDTH, generate_report_image
 from src.report_builder import build_daily_report
 from src.source_reader import SourceRunMetadata
+from src.x_client import validate_image_file
 
 
 class TestContentAndImage(unittest.TestCase):
@@ -88,15 +85,11 @@ class TestContentAndImage(unittest.TestCase):
         with self.assertRaises(ValueError):
             generate_x_posts(report)
 
-    def test_generate_report_image_dimensions(self):
-        report = self._build_report(8)
-        with tempfile.TemporaryDirectory() as tmp:
-            out_path = Path(tmp) / "daily_report.png"
-            result = generate_report_image(report, out_path)
-            self.assertTrue(result.is_file())
-            with Image.open(result) as im:
-                self.assertEqual(im.size, (IMAGE_WIDTH, IMAGE_HEIGHT))
-                self.assertEqual(im.format, "PNG")
+    def test_fixed_static_image_exists_and_is_valid_png(self):
+        asset = Path("assets/dotio-breaking-news.png")
+        self.assertTrue(asset.is_file())
+        mime = validate_image_file(asset)
+        self.assertEqual(mime, "image/png")
 
 
 if __name__ == "__main__":

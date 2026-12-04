@@ -76,7 +76,7 @@ jobs:
           REPORT_LANGUAGE: en
           BRAND_NAME: MCdoty
           BRAND_WEBSITE: https://mcdoty.com
-          GENERATE_REPORT_IMAGE: "true"
+          FIXED_IMAGE_PATH: assets/dotio-breaking-news.png
           DUPLICATE_PROTECTION: "true"
 
       - name: Check generated report outputs
@@ -101,7 +101,6 @@ jobs:
             output/report.json
             output/posts.json
             output/summary.md
-            output/daily_report.png
           retention-days: 14
           if-no-files-found: error
 

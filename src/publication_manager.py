@@ -15,7 +15,7 @@ from .oauth_manager import OAuthError, XOAuth2Manager
 from .report_builder import DailyReport
 from .state_manager import PublicationRecord, PublicationStateStore
 from .token_persistence import GitHubSecretPersistence
-from .x_client import XClient
+from .x_client import XClient, XMediaUploadError, validate_image_file
 
 logger = logging.getLogger(__name__)
 
@@ -160,6 +160,11 @@ def publish_report(
         logger.info("DRY_RUN / Draft mode active (PUBLISH_MODE=%s, X_ENABLED=%s). Skipping X publication.", config.publish_mode, config.x_enabled)
         return None
 
+    resolved_image_path = image_path or config.fixed_image_path
+    if resolved_image_path is None:
+        raise XMediaUploadError("Fixed image path is required for live X publication.")
+    validate_image_file(resolved_image_path)
+
     store = state_backend.load()
     if config.duplicate_protection:
         existing = store.find_existing(
@@ -200,10 +205,8 @@ def publish_report(
         oauth.validate_user_context(access_token)
 
     client = x_client or XClient(access_token=access_token)
-    media_ids: list[str] | None = None
-    if image_path is not None and config.generate_report_image:
-        media_id = client.upload_image(image_path)
-        media_ids = [media_id]
+    media_id = client.upload_image(resolved_image_path)
+    media_ids: list[str] = [media_id]
 
     main_post_id = client.create_post(thread.posts[0], media_ids=media_ids)
     reply_ids: list[str] = []

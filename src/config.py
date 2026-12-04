@@ -68,6 +68,7 @@ class PublisherConfig:
     state_branch: str
     state_file_path: str
     output_dir: Path
+    fixed_image_path: Path = Path("assets/dotio-breaking-news.png")
 
     @property
     def is_live_mode(self) -> bool:
@@ -133,4 +134,7 @@ class PublisherConfig:
                 "STATE_FILE_PATH", "state/publication_state.json"
             ).strip(),
             output_dir=Path(os.getenv("OUTPUT_DIR", "output").strip()),
+            fixed_image_path=Path(
+                os.getenv("FIXED_IMAGE_PATH", "assets/dotio-breaking-news.png").strip()
+            ),
         )

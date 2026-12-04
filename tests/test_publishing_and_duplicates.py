@@ -147,6 +147,7 @@ class TestPublishingAndDuplicates(unittest.TestCase):
         oauth = MagicMock()
         oauth.validate_user_context.return_value = {"id": "1", "username": "mcdoty"}
         x_client = MagicMock()
+        x_client.upload_image.return_value = "media_partial_1"
         x_client.create_post.side_effect = ["post_main_1", XPostCreationError("HTTP 500")]
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,6 +171,17 @@ class TestPublishingAndDuplicates(unittest.TestCase):
             img.write_bytes(b"png")
             with self.assertRaises(XMediaUploadError):
                 client.upload_image(img)
+
+    def test_media_upload_succeeds_and_returns_media_id(self):
+        session = MagicMock()
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"data": {"id": "1889900112233"}}
+        session.post.return_value = resp
+        client = XClient("tok", session=session, max_retries=0)
+        media_id = client.upload_image(Path("assets/dotio-breaking-news.png"))
+        self.assertEqual(media_id, "1889900112233")
+        session.post.assert_called_once()
 
     def test_rerun_same_date_with_new_run_id_skips_duplicate_thread(self):
         cfg = self._make_config(publish_mode="live", x_enabled=True)
@@ -237,6 +249,86 @@ class TestPublishingAndDuplicates(unittest.TestCase):
             self.assertEqual(rec.main_post_id, "")
             saved = backend.load().records[0]
             self.assertEqual(saved.status, "no_changes")
+
+    def test_fixed_image_attached_to_main_post_only_not_replies(self):
+        cfg = self._make_config(publish_mode="live", x_enabled=True)
+        report = self._make_report(count=10)
+        thread = generate_x_posts(report)
+        self.assertGreaterEqual(len(thread.posts), 3)
+
+        oauth = MagicMock()
+        oauth.validate_user_context.return_value = {"id": "1", "username": "mcdoty"}
+        x_client = MagicMock()
+        x_client.upload_image.return_value = "media_98765"
+        x_client.create_post.side_effect = [f"post_{i}" for i in range(len(thread.posts))]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            rec = publish_report(
+                cfg,
+                report,
+                thread,
+                Path("assets/dotio-breaking-news.png"),
+                backend,
+                oauth_manager=oauth,
+                x_client=x_client,
+            )
+            self.assertEqual(rec.status, "published")
+            self.assertEqual(rec.main_post_id, "post_0")
+            # Uploaded exactly once
+            x_client.upload_image.assert_called_once_with(Path("assets/dotio-breaking-news.png"))
+            # Main post includes media_ids; replies do not
+            calls = x_client.create_post.call_args_list
+            self.assertEqual(calls[0].kwargs.get("media_ids"), ["media_98765"])
+            for reply_call in calls[1:]:
+                self.assertIsNone(reply_call.kwargs.get("media_ids"))
+
+    def test_missing_fixed_image_prevents_publication(self):
+        cfg = self._make_config(publish_mode="live", x_enabled=True)
+        report = self._make_report(count=2)
+        thread = generate_x_posts(report)
+        oauth = MagicMock()
+        x_client = MagicMock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            missing_path = Path(tmp) / "does-not-exist.png"
+            with self.assertRaises(XMediaUploadError):
+                publish_report(
+                    cfg,
+                    report,
+                    thread,
+                    missing_path,
+                    backend,
+                    oauth_manager=oauth,
+                    x_client=x_client,
+                )
+            x_client.create_post.assert_not_called()
+            self.assertEqual(len(backend.load().records), 0)
+
+    def test_upload_failure_prevents_publication(self):
+        cfg = self._make_config(publish_mode="live", x_enabled=True)
+        report = self._make_report(count=2)
+        thread = generate_x_posts(report)
+        oauth = MagicMock()
+        oauth.validate_user_context.return_value = {"id": "1", "username": "mcdoty"}
+        x_client = MagicMock()
+        x_client.upload_image.side_effect = XMediaUploadError("X media upload failed (HTTP 403)")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            backend = LocalStateBackend(Path(tmp) / "state.json")
+            with self.assertRaises(XMediaUploadError):
+                publish_report(
+                    cfg,
+                    report,
+                    thread,
+                    Path("assets/dotio-breaking-news.png"),
+                    backend,
+                    oauth_manager=oauth,
+                    x_client=x_client,
+                )
+            x_client.create_post.assert_not_called()
+            self.assertEqual(len(backend.load().records), 0)
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ from .change_analyzer import analyze_scan_changes
 from .config import PublisherConfig
 from .content_generator import generate_x_posts
 from .data_validator import DataValidationError, parse_and_validate_scan_block
-from .image_generator import generate_report_image
 from .publication_manager import (
     publish_report,
     record_no_changes,
@@ -27,6 +26,7 @@ from .source_reader import (
 )
 from .state_manager import GitHubBranchStateBackend, LocalStateBackend
 from .token_persistence import GitHubSecretPersistence
+from .x_client import XMediaUploadError, validate_image_file
 
 logging.basicConfig(
     level=logging.INFO,
@@ -162,11 +162,12 @@ def run(
         return 0
 
     thread = generate_x_posts(report)
-    image_path: Path | None = None
-    if config.generate_report_image:
-        image_path = generate_report_image(
-            report, config.output_dir / "daily_report.png"
-        )
+    image_path = config.fixed_image_path
+    try:
+        validate_image_file(image_path)
+    except XMediaUploadError as exc:
+        logger.error("Fixed image validation failed: %s", exc)
+        return 1
 
     artifacts = save_draft_artifacts(config.output_dir, report, thread, image_path)
     logger.info("Draft artifacts written: %s", artifacts)

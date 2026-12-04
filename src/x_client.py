@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 X_TWEETS_URL = "https://api.x.com/2/tweets"
 X_MEDIA_UPLOAD_URL = "https://api.x.com/2/media/upload"
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB X API limit for static images
 
 
 class XApiError(Exception):
@@ -29,6 +30,35 @@ class XMediaUploadError(XApiError):
 
 class XPostCreationError(XApiError):
     """Raised when X API v2 post creation fails."""
+
+
+def validate_image_file(image_path: Path) -> str:
+    """Validate that image_path exists, is non-empty, <= 5 MB, and has a supported image signature."""
+    if not image_path.is_file():
+        raise XMediaUploadError(f"Fixed image file not found: {image_path}")
+    size = image_path.stat().st_size
+    if size <= 0:
+        raise XMediaUploadError(f"Fixed image file is empty: {image_path}")
+    if size > MAX_IMAGE_BYTES:
+        raise XMediaUploadError(
+            f"Fixed image file exceeds 5 MB X upload limit ({size} bytes): {image_path}"
+        )
+
+    with image_path.open("rb") as fh:
+        header = fh.read(12)
+
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if header.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "image/webp"
+
+    raise XMediaUploadError(
+        f"Unsupported or invalid image format for {image_path}; expected PNG, JPEG, GIF, or WEBP."
+    )
 
 
 class XClient:
@@ -50,9 +80,8 @@ class XClient:
         return {"Authorization": f"Bearer {self.access_token}"}
 
     def upload_image(self, image_path: Path) -> str:
-        """Upload a PNG image via X API v2 (`POST /2/media/upload`) and return media_id."""
-        if not image_path.is_file():
-            raise XMediaUploadError(f"Image file not found: {image_path}")
+        """Upload a validated static image via X API v2 (`POST /2/media/upload`) and return media_id."""
+        mime_type = validate_image_file(image_path)
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -60,7 +89,7 @@ class XClient:
                     resp = self.session.post(
                         X_MEDIA_UPLOAD_URL,
                         headers=self._auth_headers(),
-                        files={"media": (image_path.name, fh, "image/png")},
+                        files={"media": (image_path.name, fh, mime_type)},
                         data={"media_category": "tweet_image"},
                         timeout=self.timeout,
                     )
