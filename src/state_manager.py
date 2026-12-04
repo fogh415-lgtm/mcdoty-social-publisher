@@ -23,7 +23,7 @@ class PublicationRecord:
     source_run_id: int
     source_commit_sha: str
     report_hash: str
-    status: str  # "published" | "partial" | "no_changes" | "failed"
+    status: str  # "published" | "partial" | "no_changes" | "waiting_for_source" | "pending_review" | "failed"
     main_post_id: str = ""
     reply_post_ids: list[str] = field(default_factory=list)
     published_at: str = ""
@@ -35,6 +35,13 @@ class PublicationStateStore:
 
     def __init__(self, records: list[PublicationRecord] | None = None) -> None:
         self.records: list[PublicationRecord] = records or []
+
+    def find_existing_for_date(self, report_date: str) -> PublicationRecord | None:
+        """Return any completed/partial/no_changes record for report_date."""
+        for rec in self.records:
+            if rec.status in {"published", "partial", "no_changes"} and rec.report_date == report_date:
+                return rec
+        return None
 
     def find_existing(
         self, report_hash: str, source_run_id: int, report_date: str
@@ -50,9 +57,12 @@ class PublicationStateStore:
         return None
 
     def upsert(self, record: PublicationRecord) -> None:
-        """Insert or update a record keyed by report_hash."""
+        """Insert or update a record keyed by report_hash (or report_date for pending/waiting)."""
         for idx, existing in enumerate(self.records):
-            if existing.report_hash == record.report_hash:
+            if record.report_hash and existing.report_hash == record.report_hash:
+                self.records[idx] = record
+                return
+            if existing.report_date == record.report_date and not existing.report_hash:
                 self.records[idx] = record
                 return
         self.records.append(record)

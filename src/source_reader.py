@@ -140,7 +140,7 @@ class GitHubSourceReader:
         run_updated = _parse_iso_dt(run["updated_at"])
         run_created = _parse_iso_dt(run["created_at"])
 
-        # Prefer a commit authored/committed within the run window (with 5-min buffer)
+        # Require a commit authored/committed within the run window (with buffer)
         for commit in commits:
             commit_date_str = commit.get("commit", {}).get("committer", {}).get("date", "")
             if not commit_date_str:
@@ -149,16 +149,10 @@ class GitHubSourceReader:
             if (run_created.timestamp() - 60) <= commit_dt.timestamp() <= (run_updated.timestamp() + 300):
                 return commit
 
-        # Fallback: latest commit at or before run_updated + 5 min
-        for commit in commits:
-            commit_date_str = commit.get("commit", {}).get("committer", {}).get("date", "")
-            if not commit_date_str:
-                continue
-            commit_dt = _parse_iso_dt(commit_date_str)
-            if commit_dt <= run_updated:
-                return commit
-
-        return commits[0]
+        raise SourceOutputUnavailableError(
+            f"No {self.log_path} commit found matching source run {run.get('id')} "
+            f"({run['created_at']} .. {run['updated_at']})."
+        )
 
     def fetch_log_content(self, ref_sha: str) -> str:
         """Fetch logs/scan_history.md at ref_sha using Git Trees + Blobs API."""

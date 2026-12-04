@@ -167,6 +167,72 @@ class TestSourceAndParser(unittest.TestCase):
                 timezone_name="America/New_York",
             )
 
+    def test_fetch_latest_scan_output_from_exact_commit(self):
+        session = MagicMock()
+        runs_resp = MagicMock(status_code=200)
+        runs_resp.json.return_value = {
+            "workflow_runs": [
+                {
+                    "id": 47255348604,
+                    "name": "Dotio Daily FMCSA Scan",
+                    "conclusion": "success",
+                    "created_at": "2026-12-04T02:55:57Z",
+                    "updated_at": "2026-12-04T02:58:14Z",
+                    "html_url": "https://github.com/fogh415-lgtm/app-scraper/actions/runs/47255348604",
+                }
+            ]
+        }
+        commits_resp = MagicMock(status_code=200)
+        commits_resp.json.return_value = [
+            {
+                "sha": "00b9d367a84bb95114596a5693d1748d8b8f0443",
+                "commit": {"committer": {"date": "2026-12-04T02:58:10Z"}},
+            }
+        ]
+        tree_resp = MagicMock(status_code=200)
+        tree_resp.json.return_value = {
+            "tree": [{"type": "blob", "path": "logs/scan_history.md", "sha": "blob123"}]
+        }
+        import base64
+
+        md = """## Scan Run: 2026-12-04 02:56 UTC
+- **Scan Date:** `2026-11-30 to 2026-12-04`
+- **Identity Changes Detected:** 0 -- No threats found
+"""
+        blob_resp = MagicMock(status_code=200)
+        blob_resp.json.return_value = {
+            "encoding": "base64",
+            "content": base64.b64encode(md.encode("utf-8")).decode("ascii"),
+        }
+        session.get.side_effect = [runs_resp, commits_resp, tree_resp, blob_resp]
+
+        reader = GitHubSourceReader("fogh415-lgtm/app-scraper", session=session)
+        meta, block = reader.fetch_latest_scan_output(
+            target_date=date(2026, 12, 3), timezone_name="America/New_York"
+        )
+        self.assertEqual(meta.run_id, 47255348604)
+        self.assertEqual(meta.commit_sha, "00b9d367a84bb95114596a5693d1748d8b8f0443")
+        self.assertIn("2026-12-04 02:56 UTC", block)
+
+    def test_missing_matching_commit_raises(self):
+        session = MagicMock()
+        commits_resp = MagicMock(status_code=200)
+        commits_resp.json.return_value = [
+            {
+                "sha": "old_commit_yesterday",
+                "commit": {"committer": {"date": "2026-12-03T00:04:02Z"}},
+            }
+        ]
+        session.get.return_value = commits_resp
+        reader = GitHubSourceReader("fogh415-lgtm/app-scraper", session=session)
+        run = {
+            "id": 47255348604,
+            "created_at": "2026-12-04T02:55:57Z",
+            "updated_at": "2026-12-04T02:58:14Z",
+        }
+        with self.assertRaises(SourceOutputUnavailableError):
+            reader.get_matching_log_commit(run)
+
 
 if __name__ == "__main__":
     unittest.main()

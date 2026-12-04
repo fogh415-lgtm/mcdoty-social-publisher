@@ -120,6 +120,31 @@ def record_no_changes(
     return record
 
 
+def record_source_status(
+    report_date: str,
+    status: str,
+    state_backend: StateBackend,
+) -> PublicationRecord:
+    """Record a non-publishing source readiness status (`waiting_for_source` or `pending_review`)."""
+    store = state_backend.load()
+    existing = store.find_existing_for_date(report_date)
+    if existing is not None:
+        return existing
+
+    record = PublicationRecord(
+        report_date=report_date,
+        source_run_id=0,
+        source_commit_sha="",
+        report_hash="",
+        status=status,
+        published_at=datetime.now(timezone.utc).isoformat(),
+    )
+    store.upsert(record)
+    state_backend.save(store)
+    logger.info("Recorded %s state for %s.", status, report_date)
+    return record
+
+
 def publish_report(
     config: PublisherConfig,
     report: DailyReport,

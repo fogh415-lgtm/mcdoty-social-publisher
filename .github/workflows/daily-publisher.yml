@@ -2,19 +2,20 @@ name: MCdoty Daily Social Publisher
 
 on:
   schedule:
-    # Runs daily at 03:00 UTC (1 hour after app-scraper's 02:00 UTC scan)
+    # First attempt at 02:30 UTC; second/final attempt at 03:00 UTC (exits immediately if already processed)
+    - cron: "30 2 * * *"
     - cron: "0 3 * * *"
 
   workflow_dispatch:
     inputs:
       publish_mode:
-        description: "Execution mode (draft or live)"
+        description: "Execution mode (live or draft)"
         required: true
-        default: "draft"
+        default: "live"
         type: choice
         options:
-          - draft
           - live
+          - draft
 
 concurrency:
   group: mcdoty-daily-publisher
@@ -67,9 +68,10 @@ jobs:
           X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
           X_REFRESH_TOKEN: ${{ secrets.X_REFRESH_TOKEN }}
 
-          # Safe defaults: draft mode unless explicitly enabled
-          PUBLISH_MODE: ${{ inputs.publish_mode || vars.PUBLISH_MODE || 'draft' }}
-          X_ENABLED: ${{ vars.X_ENABLED || 'false' }}
+          # Production defaults: direct live publishing to X
+          PUBLISH_MODE: ${{ inputs.publish_mode || vars.PUBLISH_MODE || 'live' }}
+          X_ENABLED: ${{ vars.X_ENABLED || 'true' }}
+          PUBLISHER_SCHEDULE: ${{ github.event.schedule }}
           REPORT_TIMEZONE: ${{ vars.REPORT_TIMEZONE || 'America/New_York' }}
           REPORT_LANGUAGE: en
           BRAND_NAME: MCdoty
