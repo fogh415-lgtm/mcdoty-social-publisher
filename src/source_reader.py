@@ -146,7 +146,7 @@ class GitHubSourceReader:
             if not commit_date_str:
                 continue
             commit_dt = _parse_iso_dt(commit_date_str)
-            if (run_created.timestamp() - 60) <= commit_dt.timestamp() <= (run_updated.timestamp() + 300):
+            if (run_created.timestamp() - 5) <= commit_dt.timestamp() <= (run_updated.timestamp() + 300):
                 return commit
 
         raise SourceOutputUnavailableError(

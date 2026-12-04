@@ -233,6 +233,31 @@ class TestSourceAndParser(unittest.TestCase):
         with self.assertRaises(SourceOutputUnavailableError):
             reader.get_matching_log_commit(run)
 
+    def test_utc_to_new_york_date_boundary_est_and_edt(self):
+        # Winter (EST, UTC-5): 2026-12-04 02:56 UTC == 2026-12-03 21:56 EST
+        est_history = """## Scan Run: 2026-12-04 02:56 UTC
+- **Scan Date:** `2026-11-30 to 2026-12-04`
+- **Identity Changes Detected:** 0 -- No threats found
+"""
+        block_est = extract_scan_block_for_date(
+            est_history, target_date=date(2026, 12, 3), timezone_name="America/New_York"
+        )
+        self.assertIn("2026-12-04 02:56 UTC", block_est)
+        with self.assertRaises(SourceOutputUnavailableError):
+            extract_scan_block_for_date(
+                est_history, target_date=date(2026, 12, 4), timezone_name="America/New_York"
+            )
+
+        # Summer (EDT, UTC-4): 2026-07-04 02:30 UTC == 2026-07-03 22:30 EDT
+        edt_history = """## Scan Run: 2026-07-04 02:30 UTC
+- **Scan Date:** `2026-06-30 to 2026-07-04`
+- **Identity Changes Detected:** 0 -- No threats found
+"""
+        block_edt = extract_scan_block_for_date(
+            edt_history, target_date=date(2026, 7, 3), timezone_name="America/New_York"
+        )
+        self.assertIn("2026-07-04 02:30 UTC", block_edt)
+
 
 if __name__ == "__main__":
     unittest.main()
